@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Cálculo de superficies</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
+  <script src="https://unpkg.com/shpjs@3.4.2/dist/shp.min.js"></script>
+
+  <style>
+    body { margin: 0; font-family: Arial, sans-serif; }
+    #map { height: 60vh; }
+    .panel { padding: 10px; }
+    .results { white-space: pre-line; margin-top: 10px; }
+  </style>
+</head>
+
+<body>
+
+<div id="map"></div>
+
+<div class="panel">
+  <h3>Cargar polígonos (.zip)</h3>
+
+  <div id="inputs">
+    <div>Polígono 1:
+      <input type="file" accept=".zip" onchange="loadPolygon(event, 0)">
+    </div>
+    <div>Polígono 2:
+      <input type="file" accept=".zip" onchange="loadPolygon(event, 1)">
+    </div>
+  </div>
+
+  <button onclick="addPolygonInput()">Añadir otro polígono</button>
+  <br><br>
+  <button onclick="calculateAreas()">Calcular superficies</button>
+
+  <div id="results" class="results"></div>
+</div>
+
+<script>
+  const map = L.map('map').setView([23, -102], 5);
+
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap'
+  }).addTo(map);
+
+  const polygons = [];
+  const layers = [];
+  let polygonCount = 2;
+
+  // Nueva variable: pega aquí la URL de tu web app de Apps Script
+  const GOOGLE_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbz-u1oWwmTCA6p-tFxELCJzXmwqRWem2jSCRc6uJnV4-ZrxGIdzEIhOyCJB1grYAHXc/exec'; // Reemplaza con tu URL real
+
+  function loadPolygon(event, index) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+
+    reader.onload = function(e) {
+      shp(e.target.result)
+        .then(geojson => {
+
+          let feature;
+          if (geojson.type === "FeatureCollection") {
+            feature = geojson.features[0];
+          } else {
+            feature = geojson;
+          }
+
+          polygons[index] = feature;
+
+          if (layers[index]) {
+            map.removeLayer(layers[index]);
+          }
+
+          layers[index] = L.geoJSON(feature).addTo(map);
+          map.fitBounds(layers[index].getBounds());
+        })
+        .catch(err => {
+          console.error(err);
+          alert("Error al procesar el shapefile");
+        });
+    };
+
+    reader.onerror = () => alert("Error al leer el archivo");
+
+    reader.readAsArrayBuffer(file);
+  }
+
+  function addPolygonInput() {
+    const container = document.getElementById("inputs");
+    const label = polygonCount + 1;
+
+    const div = document.createElement("div");
+    div.innerHTML = `
+      Polígono ${label}:
+      <input type="file" accept=".zip"
+        onchange="loadPolygon(event, ${polygonCount})">
+    `;
+    container.appendChild(div);
+    polygonCount++;
+  }
+
+  // Nueva función: envía datos a Google Sheets
+  async function sendToGoogleSheets(data) {
+    try {
+      const response = await fetch(GOOGLE_SHEETS_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(data),
+      });
+      const result = await response.json();
+      if (result.status === 'success') {
+        console.log('Datos guardados en Google Sheets');
+      } else {
+        console.error('Error al guardar:', result.message);
+        alert('Error al guardar en Google Sheets: ' + result.message);
+      }
+    } catch (error) {
+      console.error('Error de red:', error);
+      alert('Error de conexión al guardar en Google Sheets');
+    }
+  }
+
+  function calculateAreas() {
+    if (!polygons[0] || !polygons[1]) {
+      alert("Debes cargar al menos los polígonos 1 y 2.");
+      return;
+    }
+
+    let output = "";
+    const areas = []; // Array para áreas de polígonos
+    const intersections = []; // Array para intersecciones
+
+    polygons.forEach((p, i) => {
+      if (p) {
+        const area = turf.area(p);
+        const areaHa = (area / 10000).toFixed(2);
+        output += `Área Polígono ${i + 1}: ${areaHa} ha\n`;
+        areas.push(areaHa); // Agrega al array
+      } else {
+        areas.push(''); // Si no hay polígono, deja vacío
+      }
+    });
+
+    output += "\nIntersecciones:\n";
+
+    for (let i = 0; i < polygons.length; i++) {
+      for (let j = i + 1; j < polygons.length; j++) {
+        if (polygons[i] && polygons[j]) {
+          const inter = turf.intersect(polygons[i], polygons[j]);
+          const area = inter ? turf.area(inter) : 0;
+          const areaHa = (area / 10000).toFixed(2);
+          output += `Intersección ${i + 1}-${j + 1}: ${areaHa} ha\n`;
+          intersections.push(areaHa); // Agrega al array
+        } else {
+          intersections.push(''); // Si no hay intersección, deja vacío
+        }
+      }
+    }
+
+    let union = polygons.find(p => p);
+    polygons.forEach(p => {
+      if (p && p !== union) {
+        union = turf.union(union, p);
+      }
+    });
+
+    const totalArea = (turf.area(union) / 10000).toFixed(2);
+    output += `\nSuperficie total combinada: ${totalArea} ha`;
+
+    document.getElementById("results").innerText = output;
+
+    // Nuevo: envía los datos a Google Sheets
+    const dataToSend = {
+      areas: areas,
+      intersections: intersections,
+      total: totalArea
+    };
+    sendToGoogleSheets(dataToSend);
+  }
+</script>
+
+</body>
+</html>
